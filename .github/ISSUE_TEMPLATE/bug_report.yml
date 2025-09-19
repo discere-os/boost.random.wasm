@@ -1,0 +1,135 @@
+name: Bug Report
+description: Report a bug with boost-random.wasm
+title: "[Bug]: "
+labels: ["bug"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please provide detailed information to help us reproduce and fix the issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: Package Version
+      description: Which version of @discere-os/boost-random.wasm are you using?
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      description: Where are you running the library?
+      options:
+        - Deno
+        - Node.js
+        - Chrome/Chromium
+        - Edge
+        - Firefox
+        - Safari
+        - Other (specify in description)
+    validations:
+      required: true
+
+  - type: input
+    id: runtime-version
+    attributes:
+      label: Runtime Version
+      description: Version of Deno, Node.js, or browser
+      placeholder: "Deno 2.1.4, Node.js 20.10.0, Chrome 120.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: bug-description
+    attributes:
+      label: Bug Description
+      description: Clear and concise description of the bug
+      placeholder: "When I call generateUniformReal(), it returns NaN instead of a number..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction-steps
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step instructions to reproduce the bug
+      value: |
+        1. Initialize BoostRandom
+        2. Create Mersenne Twister with seed 12345
+        3. Call generateUniformReal(mt, 0.0, 1.0)
+        4. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected Behavior
+      description: What should happen instead?
+      placeholder: "Should return a number between 0.0 and 1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual-behavior
+    attributes:
+      label: Actual Behavior
+      description: What actually happens?
+      placeholder: "Returns NaN or throws an error"
+    validations:
+      required: true
+
+  - type: textarea
+    id: code-sample
+    attributes:
+      label: Code Sample
+      description: Minimal code that reproduces the issue
+      render: typescript
+      value: |
+        import BoostRandom from "@discere-os/boost-random.wasm"
+
+        const random = new BoostRandom()
+        await random.initialize()
+
+        const mt = random.createMersenneTwister(12345)
+        const value = random.generateUniformReal(mt, 0.0, 1.0)
+        console.log(value) // Shows the bug
+    validations:
+      required: true
+
+  - type: textarea
+    id: error-messages
+    attributes:
+      label: Error Messages
+      description: Any error messages or console output
+      render: text
+      placeholder: |
+        TypeError: Cannot read property 'generateUniformReal' of null
+        at example.ts:6:25
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional Context
+      description: Any other information that might help
+      placeholder: "This only happens when using certain seed values..."
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      description: Please confirm the following
+      options:
+        - label: I have searched existing issues for duplicates
+          required: true
+        - label: I have tested with the latest version
+          required: true
+        - label: The browser supports WebAssembly SIMD (Chrome/Edge 113+)
+          required: false
+        - label: I have provided a minimal reproduction case
+          required: true

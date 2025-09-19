@@ -1,0 +1,111 @@
+name: Feature Request
+description: Suggest a new feature or enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting a new feature! Please provide detailed information about your request.
+
+  - type: dropdown
+    id: feature-type
+    attributes:
+      label: Feature Type
+      description: What type of feature are you requesting?
+      options:
+        - New random number generator
+        - New probability distribution
+        - Performance optimization
+        - API enhancement
+        - TypeScript improvements
+        - Build system enhancement
+        - Documentation
+        - Testing improvement
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: feature-description
+    attributes:
+      label: Feature Description
+      description: Clear and detailed description of the feature you'd like to see
+      placeholder: "Add support for Weibull distribution for reliability analysis..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use Case
+      description: Describe your specific use case and how this feature would help
+      placeholder: "I'm working on reliability engineering simulations and need Weibull distribution for modeling component lifetimes..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-api
+    attributes:
+      label: Proposed API
+      description: If applicable, suggest how the API should look
+      render: typescript
+      value: |
+        // Example API design
+        const weibull = random.createWeibullDistribution(shape, scale)
+        const value = random.generateWeibull(mt, weibull)
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: How important is this feature to you?
+      options:
+        - Low - Nice to have
+        - Medium - Would be helpful
+        - High - Important for my use case
+        - Critical - Blocking my project
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative solutions or workarounds you've considered
+      placeholder: "I could implement this manually, but having it built-in would be much more efficient..."
+
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Links to papers, algorithms, or implementations that might help
+      placeholder: |
+        - https://en.wikipedia.org/wiki/Weibull_distribution
+        - Boost.Random documentation: https://boost.org/doc/libs/1_82_0/doc/html/boost_random.html
+
+  - type: checkboxes
+    id: implementation
+    attributes:
+      label: Implementation Willingness
+      description: Are you willing to help with implementation?
+      options:
+        - label: I would be willing to implement this feature
+        - label: I would be willing to test this feature
+        - label: I would be willing to write documentation
+        - label: I would be willing to provide code review
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      description: Please confirm the following
+      options:
+        - label: I have searched existing issues for duplicates
+          required: true
+        - label: This feature aligns with the library's scope (random number generation)
+          required: true
+        - label: I understand this is for the WebAssembly port specifically
+          required: true

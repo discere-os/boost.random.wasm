@@ -1,0 +1,498 @@
+name: Boost.Random WASM CI/CD
+
+on:
+  push:
+    branches: [wasm, main, develop]
+    tags: ['v*']
+  pull_request:
+    branches: [wasm, main]
+  workflow_dispatch:
+
+env:
+  EMSCRIPTEN_VERSION: latest
+  DENO_VERSION: 2.1.4
+
+jobs:
+  build-and-test:
+    name: Build and Test WASM Modules
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+          actions-cache-folder: 'emsdk-cache'
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+
+      - name: Cache WASM build
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-*
+            install
+          key: wasm-build-${{ runner.os }}-${{ hashFiles('wasm/**/*', 'build-dual.sh') }}
+          restore-keys: |
+            wasm-build-${{ runner.os }}-
+
+      - name: Verify Emscripten installation
+        run: |
+          emcc --version
+          em++ --version
+          which emcc
+
+      - name: Build WASM modules
+        run: |
+          chmod +x build-dual.sh
+          ./build-dual.sh all
+          echo "Build completed, checking outputs:"
+          ls -la install/wasm/
+
+      - name: Verify WASM outputs
+        run: |
+          # Check SIDE_MODULE
+          if [ ! -f "install/wasm/boost-random-side.wasm" ]; then
+            echo "ERROR: SIDE_MODULE not found"
+            exit 1
+          fi
+
+          # Check MAIN_MODULE
+          if [ ! -f "install/wasm/boost-random-main.js" ] || [ ! -f "install/wasm/boost-random-main.wasm" ]; then
+            echo "ERROR: MAIN_MODULE files not found"
+            exit 1
+          fi
+
+          # Check file sizes
+          SIDE_SIZE=$(stat -c%s "install/wasm/boost-random-side.wasm")
+          MAIN_SIZE=$(stat -c%s "install/wasm/boost-random-main.wasm")
+
+          echo "SIDE_MODULE size: ${SIDE_SIZE} bytes"
+          echo "MAIN_MODULE size: ${MAIN_SIZE} bytes"
+
+          # SIDE_MODULE should be smaller (reasonable range: 50KB - 500KB)
+          if [ $SIDE_SIZE -lt 10000 ] || [ $SIDE_SIZE -gt 1000000 ]; then
+            echo "WARNING: SIDE_MODULE size seems unusual: ${SIDE_SIZE} bytes"
+          fi
+
+      - name: Check TypeScript syntax
+        run: |
+          deno check src/lib/index.ts
+          deno check src/lib/types.ts
+          deno check demo-deno.ts
+          deno fmt --check src/ tests/ demo-deno.ts
+
+      - name: Run comprehensive tests
+        run: |
+          echo "Running all tests..."
+          deno task test
+
+      - name: Run performance benchmarks
+        run: |
+          echo "Running performance benchmarks..."
+          deno bench --allow-read bench/
+
+      - name: Run demo validation
+        run: |
+          echo "Running demo to validate end-to-end functionality..."
+          timeout 30 deno run --allow-read --allow-write demo-deno.ts || {
+            echo "Demo failed or timed out"
+            exit 1
+          }
+
+      - name: Analyze WASM modules
+        run: |
+          # Use wasm-objdump if available, otherwise skip
+          if command -v wasm-objdump >/dev/null 2>&1; then
+            echo "=== SIDE_MODULE exports ==="
+            wasm-objdump -x install/wasm/boost-random-side.wasm | grep -A 20 "Export\[" || true
+
+            echo "=== MAIN_MODULE exports ==="
+            wasm-objdump -x install/wasm/boost-random-main.wasm | grep -A 20 "Export\[" || true
+          else
+            echo "wasm-objdump not available, skipping module analysis"
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: boost-random-wasm-${{ github.sha }}
+          path: |
+            install/wasm/*.wasm
+            install/wasm/*.js
+            install/include/
+          retention-days: 30
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.sha }}
+          path: |
+            test-results.xml
+            coverage/
+          retention-days: 7
+
+  security-scan:
+    name: Security and Quality Scan
+    runs-on: ubuntu-latest
+    needs: build-and-test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+
+      - name: Lint TypeScript code
+        run: |
+          deno lint src/ tests/ demo-deno.ts bench/
+
+      - name: Check for security issues
+        run: |
+          # Scan for potential security issues in TypeScript
+          echo "Checking for eval() usage..."
+          if grep -r "eval\|Function\|setTimeout.*string\|setInterval.*string" src/ tests/; then
+            echo "WARNING: Found potentially unsafe dynamic code execution"
+          fi
+
+          echo "Checking for unsafe DOM manipulation..."
+          if grep -r "innerHTML\|document.write\|execCommand" src/ tests/; then
+            echo "WARNING: Found potentially unsafe DOM manipulation"
+          fi
+
+          echo "Security scan completed"
+
+      - name: Dependency audit
+        run: |
+          # For Deno projects, check import security
+          echo "Auditing external imports..."
+          if grep -r "https://.*" src/ tests/ | grep -v "jsr.io\|deno.land\|esm.sh\|cdn.skypack.dev"; then
+            echo "WARNING: Found imports from non-standard CDNs"
+          fi
+
+  build-npm-package:
+    name: Build NPM Package
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/wasm' || startsWith(github.ref, 'refs/tags/v'))
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: boost-random-wasm-${{ github.sha }}
+          path: install/
+
+      - name: Rebuild WASM modules
+        run: |
+          chmod +x build-dual.sh
+          ./build-dual.sh all
+
+      - name: Build NPM package
+        run: |
+          deno run --allow-all _build_npm.ts
+
+          # Verify NPM package structure
+          echo "NPM package contents:"
+          ls -la npm/
+
+          if [ -f "npm/package.json" ]; then
+            echo "package.json contents:"
+            cat npm/package.json | jq '.'
+          fi
+
+      - name: Test NPM package
+        run: |
+          cd npm
+          npm install
+          npm test
+
+      - name: Upload NPM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package-${{ github.sha }}
+          path: npm/
+          retention-days: 30
+
+  deploy-cdn:
+    name: Deploy to CDN
+    runs-on: ubuntu-latest
+    needs: [build-and-test, security-scan]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/wasm' || startsWith(github.ref, 'refs/tags/v'))
+    environment: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: boost-random-wasm-${{ github.sha }}
+          path: install/
+
+      - name: Setup Wrangler CLI
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          wranglerVersion: 'latest'
+
+      - name: Determine deployment path
+        id: deploy-path
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            VERSION=${GITHUB_REF#refs/tags/}
+            echo "path=boost-random/${VERSION}" >> $GITHUB_OUTPUT
+            echo "update-latest=true" >> $GITHUB_OUTPUT
+            echo "deployment-type=release" >> $GITHUB_OUTPUT
+          else
+            SHORT_SHA=$(echo $GITHUB_SHA | cut -c1-8)
+            echo "path=boost-random/sha-${SHORT_SHA}" >> $GITHUB_OUTPUT
+            echo "update-latest=false" >> $GITHUB_OUTPUT
+            echo "deployment-type=snapshot" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Deploy to Cloudflare R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # Create deployment directory structure
+          mkdir -p deploy/${{ steps.deploy-path.outputs.path }}/side
+          mkdir -p deploy/${{ steps.deploy-path.outputs.path }}/main
+
+          # Copy WASM files
+          cp install/wasm/boost-random-side.wasm deploy/${{ steps.deploy-path.outputs.path }}/side/
+          cp install/wasm/boost-random-main.js deploy/${{ steps.deploy-path.outputs.path }}/main/
+          cp install/wasm/boost-random-main.wasm deploy/${{ steps.deploy-path.outputs.path }}/main/
+
+          # Copy headers if they exist
+          if [ -d "install/include" ]; then
+            cp -r install/include deploy/${{ steps.deploy-path.outputs.path }}/
+          fi
+
+          # Create package.json metadata
+          cat > deploy/${{ steps.deploy-path.outputs.path }}/package.json << EOF
+          {
+            "name": "@discere-os/boost-random.wasm",
+            "version": "${{ github.ref_name }}",
+            "build": "${{ github.sha }}",
+            "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "deployment": "${{ steps.deploy-path.outputs.deployment-type }}",
+            "files": {
+              "side": "side/boost-random-side.wasm",
+              "main": {
+                "js": "main/boost-random-main.js",
+                "wasm": "main/boost-random-main.wasm"
+              }
+            }
+          }
+          EOF
+
+          # Upload to R2 bucket
+          wrangler r2 object put discere-os-wasm-production/${{ steps.deploy-path.outputs.path }}/side/boost-random-side.wasm \
+            --file deploy/${{ steps.deploy-path.outputs.path }}/side/boost-random-side.wasm \
+            --content-type application/wasm
+
+          wrangler r2 object put discere-os-wasm-production/${{ steps.deploy-path.outputs.path }}/main/boost-random-main.js \
+            --file deploy/${{ steps.deploy-path.outputs.path }}/main/boost-random-main.js \
+            --content-type application/javascript
+
+          wrangler r2 object put discere-os-wasm-production/${{ steps.deploy-path.outputs.path }}/main/boost-random-main.wasm \
+            --file deploy/${{ steps.deploy-path.outputs.path }}/main/boost-random-main.wasm \
+            --content-type application/wasm
+
+          wrangler r2 object put discere-os-wasm-production/${{ steps.deploy-path.outputs.path }}/package.json \
+            --file deploy/${{ steps.deploy-path.outputs.path }}/package.json \
+            --content-type application/json
+
+      - name: Update latest symlink
+        if: steps.deploy-path.outputs.update-latest == 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # Update latest pointer for versioned releases
+          echo '{"redirect": "${{ steps.deploy-path.outputs.path }}"}' > latest-redirect.json
+
+          wrangler r2 object put discere-os-wasm-production/boost-random/latest/redirect.json \
+            --file latest-redirect.json \
+            --content-type application/json
+
+      - name: Purge CDN cache
+        run: |
+          # Purge Cloudflare cache for updated files
+          curl -X POST "https://api.cloudflare.com/client/v4/zones/${{ secrets.CLOUDFLARE_ZONE_ID }}/purge_cache" \
+            -H "Authorization: Bearer ${{ secrets.CLOUDFLARE_API_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            --data '{"prefixes":["https://wasm.discere.cloud/boost-random/"]}'
+
+  publish-npm:
+    name: Publish to NPM
+    runs-on: ubuntu-latest
+    needs: [build-npm-package, deploy-cdn]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: npm-publish
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download NPM package
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-package-${{ github.sha }}
+          path: npm/
+
+      - name: Publish to NPM
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          cd npm
+
+          # Verify package before publishing
+          npm pack --dry-run
+
+          # Publish to NPM
+          if [[ $GITHUB_REF_NAME =~ -beta\|-alpha\|-rc ]]; then
+            npm publish --tag beta
+          else
+            npm publish
+          fi
+
+      - name: Create GitHub Release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          release_name: Boost.Random WASM ${{ github.ref_name }}
+          body: |
+            WebAssembly port of Boost.Random with SIMD optimizations
+
+            ## Features
+            - Mersenne Twister MT19937 random number generator
+            - Normal, Uniform, and Poisson distributions
+            - Sobol quasi-random sequences
+            - SIMD optimizations for high performance
+            - Dual build system (SIDE_MODULE + MAIN_MODULE)
+            - Comprehensive TypeScript API
+
+            ## Installation
+            ```bash
+            # NPM
+            npm install @discere-os/boost-random.wasm
+
+            # Deno
+            import BoostRandom from "https://wasm.discere.cloud/boost-random/${{ github.ref_name }}/main/boost-random-main.js"
+            ```
+
+            ## CDN URLs
+            - **Latest SIDE_MODULE**: https://wasm.discere.cloud/boost-random/${{ github.ref_name }}/side/boost-random-side.wasm
+            - **Latest MAIN_MODULE**: https://wasm.discere.cloud/boost-random/${{ github.ref_name }}/main/boost-random-main.js
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-rc') }}
+
+  performance-tracking:
+    name: Performance Tracking
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/wasm'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: boost-random-wasm-${{ github.sha }}
+          path: install/
+
+      - name: Run performance benchmarks
+        run: |
+          # Run benchmarks and capture results
+          deno bench --allow-read bench/ --json > bench-results.json
+
+          # Parse results and create performance report
+          cat > performance-report.md << 'EOF'
+          # Performance Report - $(date)
+
+          ## Build Information
+          - **Commit**: ${{ github.sha }}
+          - **Branch**: ${{ github.ref_name }}
+          - **Timestamp**: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          ## File Sizes
+          EOF
+
+          # Add file size information
+          echo "- **SIDE_MODULE**: $(stat -c%s install/wasm/boost-random-side.wasm) bytes" >> performance-report.md
+          echo "- **MAIN_MODULE**: $(stat -c%s install/wasm/boost-random-main.wasm) bytes" >> performance-report.md
+          echo "" >> performance-report.md
+
+          # Add benchmark results if available
+          if [ -f "bench-results.json" ] && [ -s "bench-results.json" ]; then
+            echo "## Benchmark Results" >> performance-report.md
+            # Parse JSON and add formatted results
+            deno eval "
+              const results = JSON.parse(Deno.readTextFileSync('bench-results.json'));
+              console.log('| Test | Operations/sec | MB/s |');
+              console.log('|------|---------------|------|');
+              results.benches?.forEach(b => {
+                const ops = Math.round(1000000000 / b.nanoSecondsPerOp).toLocaleString();
+                console.log(\`| \${b.name} | \${ops} | - |\`);
+              });
+            " >> performance-report.md
+          fi
+
+      - name: Upload performance report
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-report-${{ github.sha }}
+          path: |
+            performance-report.md
+            bench-results.json
+          retention-days: 90

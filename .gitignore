@@ -1,3 +1,5 @@
+/build-dual-*/
+/install/
 /doc/html
 /doc/reference.xml
 /test/rng.saved
